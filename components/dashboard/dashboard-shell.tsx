@@ -1,63 +1,580 @@
 "use client"
 
 import { useEffect, useMemo, useState } from "react"
-import { AlertTriangle, ArrowDownRight, ArrowUpRight, CheckCircle2, RefreshCw } from "lucide-react"
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Info,
+  RefreshCw,
+  Search,
+} from "lucide-react"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card"
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { Separator } from "@/components/ui/separator"
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table"
+import { ServiceSignalsChart } from "./service-signals-chart"
 import { UsageChart } from "./usage-chart"
 
+type ServiceHealth = {
+  service: string
+  totalRequests: number
+  errorRatePercent: number
+  averageP95Ms: number | null
+  requestChangePercent: number | null
+  costUsd: number
+  status: "Healthy" | "Needs attention"
+  reasons: string[]
+}
+
 type ApiResponse = {
-  data: { date: string; service: string; region: string; requests: number; errors: number; p95Ms: number | null; costUsd: number }[]
-  summary: { totalRequests: number; errorRatePercent: number; averageP95Ms: number | null; costUsd: number }
-  trend: { requestChangePercent: number | null }
-  attention: { service: string; reasons: string[] }[]
-  services: { service: string; totalRequests: number; errorRatePercent: number; averageP95Ms: number | null; requestChangePercent: number | null; status: string }[]
-  meta: { availableServices: string[]; latestDataDate: string | null; recordCount: number; warnings: string[] }
+  data: {
+    date: string
+    service: string
+    region: string
+    requests: number
+    errors: number
+    p95Ms: number | null
+    costUsd: number
+  }[]
+  summary: {
+    totalRequests: number
+    errorRatePercent: number
+    averageP95Ms: number | null
+    costUsd: number
+  }
+  trend: {
+    requestChangePercent: number | null
+    errorRateChangePercent: number | null
+    averageP95ChangePercent: number | null
+    currentLabel: string
+  }
+  attention: ServiceHealth[]
+  services: ServiceHealth[]
+  meta: {
+    availableServices: string[]
+    latestDataDate: string | null
+    recordCount: number
+    warnings: string[]
+  }
 }
 
 const number = new Intl.NumberFormat("en-US")
-const percent = (value: number | null) => value === null ? "N/A" : `${value >= 0 ? "+" : ""}${value.toFixed(1)}%`
+const currency = new Intl.NumberFormat("en-US", {
+  style: "currency",
+  currency: "USD",
+  maximumFractionDigits: 2,
+})
+const dateFormatter = new Intl.DateTimeFormat("en-US", {
+  month: "short",
+  day: "numeric",
+  year: "numeric",
+  timeZone: "UTC",
+})
+
+function formatPercent(value: number | null) {
+  return value === null ? "—" : `${value >= 0 ? "+" : ""}${value.toFixed(1)}%`
+}
+
+function formatDate(value: string | null) {
+  if (!value) return "No data"
+  return dateFormatter.format(new Date(`${value}T00:00:00Z`))
+}
+
+function getServiceSignal(item: ServiceHealth) {
+  if (item.status === "Needs attention" && item.reasons.length) {
+    return item.reasons.join(" · ")
+  }
+
+  const latency = item.averageP95Ms === null ? "p95 unavailable" : `p95 ${Math.round(item.averageP95Ms)} ms`
+  const change = item.requestChangePercent === null ? "volume change unavailable" : `${formatPercent(item.requestChangePercent)} volume`
+  return `${latency} · ${change}`
+}
 
 export function DashboardShell() {
   const [service, setService] = useState("all")
+  const [searchInput, setSearchInput] = useState("")
   const [search, setSearch] = useState("")
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [showInfo, setShowInfo] = useState(false)
+  const [refreshKey, setRefreshKey] = useState(0)
   const [result, setResult] = useState<ApiResponse | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
+
+  useEffect(() => {
+    const timeout = window.setTimeout(() => setSearch(searchInput.trim()), 250)
+    return () => window.clearTimeout(timeout)
+  }, [searchInput])
+
   useEffect(() => {
     const controller = new AbortController()
-    fetch(`/api/usage?service=${encodeURIComponent(service)}&search=${encodeURIComponent(search)}`, { signal: controller.signal })
-      .then(async (response) => { const body = await response.json(); if (!response.ok) throw new Error(body.error); return body as ApiResponse })
-      .then((body) => { setResult(body); setError(null) })
-      .catch((cause: Error) => { if (cause.name !== "AbortError") setError(cause.message) })
-      .finally(() => setLoading(false))
-    return () => controller.abort()
-  }, [service, search])
 
-  const trendData = useMemo(() => { if (!result) return []; const byDate = new Map<string, number>(); result.data.forEach((record) => byDate.set(record.date, (byDate.get(record.date) ?? 0) + record.requests)); return [...byDate.entries()].map(([date, requests]) => ({ date, requests })) }, [result])
-  if (loading && !result) return <main className="mx-auto flex max-w-7xl flex-col gap-8 px-6 py-10"><Skeleton className="h-24 w-full" /><div className="grid gap-4 md:grid-cols-4">{[1, 2, 3, 4].map((item) => <Skeleton key={item} className="h-32" />)}</div><Skeleton className="h-80 w-full" /></main>
-  if (error && !result) return <main className="mx-auto max-w-2xl px-6 py-16"><Alert variant="destructive"><AlertTriangle /><AlertTitle>Could not load the dashboard</AlertTitle><AlertDescription>{error} <Button className="mt-4" variant="outline" onClick={() => location.reload()}><RefreshCw data-icon="inline-start" />Retry</Button></AlertDescription></Alert></main>
+    fetch(
+      `/api/usage?service=${encodeURIComponent(service)}&search=${encodeURIComponent(search)}`,
+      { signal: controller.signal }
+    )
+      .then(async (response) => {
+        const body = await response.json()
+        if (!response.ok) throw new Error(body.error)
+        return body as ApiResponse
+      })
+      .then((body) => {
+        setResult(body)
+        setError(null)
+      })
+      .catch((cause: unknown) => {
+        if (cause instanceof Error && cause.name === "AbortError") return
+        setError(cause instanceof Error ? cause.message : "Unable to load usage data")
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false)
+      })
+
+    return () => controller.abort()
+  }, [service, search, refreshKey])
+
+  const trendData = useMemo(() => {
+    if (!result) return []
+    const byDate = new Map<string, number>()
+    result.data.forEach((record) => {
+      byDate.set(record.date, (byDate.get(record.date) ?? 0) + record.requests)
+    })
+    return [...byDate.entries()]
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([date, requests]) => ({ date, requests }))
+  }, [result])
+
+  const hasFilters = service !== "all" || searchInput.length > 0
+  const refresh = () => {
+    setLoading(true)
+    setRefreshKey((value) => value + 1)
+  }
+
+  if (loading && !result) return <DashboardSkeleton />
+
+  if (error && !result) {
+    return (
+      <main className="mx-auto max-w-2xl px-6 py-16">
+        <Alert variant="destructive">
+          <AlertTriangle />
+          <AlertTitle>Could not load the dashboard</AlertTitle>
+          <AlertDescription>
+            {error}
+            <Button
+              className="mt-4"
+              variant="outline"
+              onClick={refresh}
+            >
+              <RefreshCw data-icon="inline-start" />
+              Retry
+            </Button>
+          </AlertDescription>
+        </Alert>
+      </main>
+    )
+  }
+
   if (!result) return null
 
-  return <main className="mx-auto flex max-w-7xl flex-col gap-8 px-6 py-10">
-    <header className="flex flex-col gap-3 border-b pb-8 md:flex-row md:items-end md:justify-between"><div className="flex flex-col gap-2"><p className="text-xs font-semibold tracking-[0.2em] text-muted-foreground uppercase">Operations / Daily brief</p><h1 className="text-3xl font-semibold tracking-tight">Service Usage Overview</h1><p className="max-w-2xl text-muted-foreground">A focused view of request volume, reliability, and latency so the team can decide where to investigate first.</p></div><div className="text-sm text-muted-foreground md:text-right"><p>Data through</p><p className="font-mono text-foreground">{result.meta.latestDataDate ?? "No data"}</p></div></header>
-    <section aria-label="Dashboard filters" className="flex flex-col gap-4 rounded-lg border bg-card p-4 md:flex-row md:items-end"><div className="flex flex-col gap-2"><Label htmlFor="service">Service</Label><Select value={service} onValueChange={(value) => setService(value ?? "all")}><SelectTrigger id="service" className="w-full min-w-52 border-input px-3"><SelectValue placeholder="All services" /></SelectTrigger><SelectContent><SelectGroup><SelectItem value="all">All services</SelectItem>{result.meta.availableServices.map((item) => <SelectItem key={item} value={item}>{item}</SelectItem>)}</SelectGroup></SelectContent></Select></div><div className="flex flex-1 flex-col gap-2"><Label htmlFor="search">Search service or region</Label><Input id="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="e.g. ap-south-1" /></div><Button variant="outline" onClick={() => { setService("all"); setSearch("") }}>Clear filters</Button></section>
-    <section aria-label="Summary metrics" className="grid gap-4 md:grid-cols-4"><MetricCard label="Total requests" value={number.format(result.summary.totalRequests)} detail={`${result.meta.recordCount} records`} /><MetricCard label="Error rate" value={`${result.summary.errorRatePercent.toFixed(2)}%`} detail="Errors / requests" /><MetricCard label="Average p95" value={result.summary.averageP95Ms === null ? "N/A" : `${Math.round(result.summary.averageP95Ms)} ms`} detail="Average of available daily p95" /><MetricCard label="Recent requests" value={percent(result.trend.requestChangePercent)} detail="Latest 7 days vs prior 7" trend={result.trend.requestChangePercent} /></section>
-    <Alert variant={result.attention.length ? "destructive" : "default"}><div>{result.attention.length ? <AlertTriangle /> : <CheckCircle2 />}</div><AlertTitle>{result.attention.length ? `${result.attention.length} service${result.attention.length === 1 ? "" : "s"} need attention` : "No threshold crossed"}</AlertTitle><AlertDescription>{result.attention.length ? result.attention.map((item) => <span key={item.service} className="mr-3 inline-block"><strong>{item.service}</strong>: {item.reasons.join(", ")}</span>) : "Current request, error-rate, latency, and trend signals are within the configured thresholds."}</AlertDescription></Alert>
-    <div className="grid gap-6 lg:grid-cols-[1.4fr_1fr]"><Card><CardHeader><CardTitle>Request trend</CardTitle><CardDescription>Daily requests for the current filter. Hover the chart for exact values.</CardDescription></CardHeader><CardContent>{trendData.length ? <UsageChart data={trendData} /> : <div className="flex h-72 items-center justify-center text-sm text-muted-foreground">No records match this filter.</div>}</CardContent></Card><Card><CardHeader><CardTitle>Data quality notes</CardTitle><CardDescription>Diagnostics from the server-side normalization step.</CardDescription></CardHeader><CardContent className="flex flex-col gap-3 text-sm">{result.meta.warnings.length ? result.meta.warnings.map((warning) => <p key={warning} className="text-muted-foreground">{warning}</p>) : <p className="text-muted-foreground">No warnings.</p>}<Separator /><p className="text-xs text-muted-foreground">Average p95 is an approximation; true percentiles require raw latency samples.</p></CardContent></Card></div>
-    <Card><CardHeader><CardTitle>Service comparison</CardTitle><CardDescription>Sorted service-level signals for the selected filter.</CardDescription></CardHeader><CardContent className="p-0"><div className="overflow-x-auto"><Table><TableHeader><TableRow><TableHead>Service</TableHead><TableHead>Requests</TableHead><TableHead>Error rate</TableHead><TableHead>Avg p95</TableHead><TableHead>Recent change</TableHead><TableHead>Status</TableHead></TableRow></TableHeader><TableBody>{result.services.map((item) => <TableRow key={item.service}><TableCell className="font-medium">{item.service}</TableCell><TableCell className="font-mono">{number.format(item.totalRequests)}</TableCell><TableCell>{item.errorRatePercent.toFixed(2)}%</TableCell><TableCell>{item.averageP95Ms === null ? "N/A" : `${Math.round(item.averageP95Ms)} ms`}</TableCell><TableCell>{item.requestChangePercent === null ? "N/A" : <span className="inline-flex items-center gap-1">{item.requestChangePercent < 0 ? <ArrowDownRight /> : <ArrowUpRight />}{percent(item.requestChangePercent)}</span>}</TableCell><TableCell><Badge variant={item.status === "Healthy" ? "secondary" : "destructive"}>{item.status}</Badge></TableCell></TableRow>)}</TableBody></Table></div></CardContent></Card>
-    <footer className="flex flex-wrap items-center justify-between gap-3 border-t pt-5 text-xs text-muted-foreground"><span>Showing {result.meta.recordCount} normalized records</span><span>Thresholds: error rate +25%, p95 +20%, requests −20%</span></footer>
-  </main>
+  return (
+    <main className="mx-auto flex min-h-screen max-w-6xl flex-col gap-0 px-5 py-6 sm:px-8 lg:px-10">
+      <header className="border-b pb-4">
+        <div className="flex items-center justify-between gap-4">
+          <div className="flex items-center gap-2 text-sm font-semibold tracking-tight">
+            <span className="flex size-5 items-center justify-center bg-foreground text-[10px] text-background">
+              S
+            </span>
+            Service usage
+          </div>
+          <div className="flex items-center gap-3 text-xs text-muted-foreground">
+            {loading ? <span>Updating…</span> : null}
+            <span className="font-mono text-foreground">
+              {formatDate(result.meta.latestDataDate)}
+            </span>
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label="About this dashboard"
+              aria-haspopup="dialog"
+              title="About this dashboard"
+              onClick={() => setShowInfo(true)}
+            >
+              <Info />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label="Refresh data"
+              title="Refresh data"
+              onClick={refresh}
+            >
+              <RefreshCw />
+            </Button>
+          </div>
+        </div>
+      </header>
+
+      <section
+        aria-label="Dashboard filters"
+        className="flex items-center gap-3 border-b py-4"
+      >
+        <span className="text-xs text-muted-foreground">
+          {result.meta.recordCount} records
+        </span>
+        <div className="ml-auto flex items-center gap-2">
+          {hasFilters ? (
+            <span className="text-xs text-muted-foreground">Filtered</span>
+          ) : null}
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Open search and filters"
+            aria-haspopup="dialog"
+            title="Search and filters"
+            onClick={() => setSearchOpen(true)}
+          >
+            <Search />
+          </Button>
+        </div>
+      </section>
+
+      <Dialog open={searchOpen} onOpenChange={setSearchOpen}>
+        <DialogContent className="max-w-lg rounded-2xl p-7 sm:p-8">
+          <DialogHeader>
+            <DialogTitle className="tracking-normal normal-case">Search and filters</DialogTitle>
+            <DialogDescription>
+              Narrow the dashboard to the services or regions you want to inspect.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="flex flex-col gap-5 py-2">
+            <div className="flex flex-col gap-2">
+              <Label htmlFor="search">Search</Label>
+              <Input
+                id="search"
+                autoFocus
+                value={searchInput}
+                onChange={(event) => {
+                  setLoading(true)
+                  setSearchInput(event.target.value)
+                }}
+                placeholder="Service or region"
+              />
+            </div>
+
+            <div className="flex flex-col gap-2">
+              <Label htmlFor="service">Service</Label>
+              <Select
+                value={service}
+                onValueChange={(value) => {
+                  setLoading(true)
+                  setService(value ?? "all")
+                }}
+              >
+                <SelectTrigger id="service" className="w-full">
+                  <SelectValue placeholder="All services" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    <SelectItem value="all">All services</SelectItem>
+                    {result.meta.availableServices.map((item) => (
+                      <SelectItem key={item} value={item}>
+                        {item}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+
+          <DialogFooter className="items-center sm:justify-between">
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={!hasFilters}
+              onClick={() => {
+                setLoading(true)
+                setService("all")
+                setSearchInput("")
+              }}
+            >
+              Clear filters
+            </Button>
+            <DialogClose render={<Button>Done</Button>} />
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={showInfo} onOpenChange={setShowInfo}>
+        <DialogContent className="max-w-lg rounded-2xl p-7 sm:p-8">
+          <DialogHeader>
+            <DialogTitle className="tracking-normal normal-case">About this dashboard</DialogTitle>
+            <DialogDescription>
+              The page keeps the main view focused on the signals that need a decision.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="flex flex-col gap-5 text-sm leading-6">
+            <div className="flex flex-col gap-1 border-t pt-4">
+              <p className="font-medium">Health rules</p>
+              <p className="text-muted-foreground">
+                A service needs attention when its latest 7-day error rate rises 25%, average p95 rises 20%, or request volume falls 20% versus the previous 7 days.
+              </p>
+            </div>
+            <div className="flex flex-col gap-1 border-t pt-4">
+              <p className="font-medium">Data notes</p>
+              <p className="text-muted-foreground">
+                Spend excludes anomalous negative costs. Average p95 uses available daily values and is an approximation, not a raw percentile.
+              </p>
+            </div>
+          </div>
+
+          <DialogFooter>
+            <DialogClose render={<Button variant="outline">Done</Button>} />
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <section aria-label="Summary metrics" className="grid gap-3 border-b py-5 md:grid-cols-2">
+        <MetricCard
+          label="Operational health"
+          value={
+            result.attention.length
+              ? `${result.attention.length} need attention`
+              : "All services healthy"
+          }
+          detail={`${result.services.length - result.attention.length} healthy service${result.services.length - result.attention.length === 1 ? "" : "s"}`}
+          icon={result.attention.length ? <AlertTriangle /> : <CheckCircle2 />}
+        />
+        <MetricCard
+          label="Spend"
+          value={currency.format(result.summary.costUsd)}
+          detail={`${result.meta.recordCount} normalized records in the current filter`}
+        />
+      </section>
+
+      {result.attention.length ? (
+        <Alert
+          variant="destructive"
+          className="my-6 flex items-start gap-4 rounded-xl border border-destructive/20 bg-destructive/5 px-5 py-5 after:hidden sm:px-6 sm:py-6"
+        >
+          <div className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-destructive/10 text-destructive">
+            <AlertTriangle />
+          </div>
+          <div className="flex min-w-0 flex-1 flex-col gap-3">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <Badge variant="destructive">Needs attention</Badge>
+              <AlertTitle className="text-base tracking-normal normal-case">
+                Start with {result.attention[0].service}
+              </AlertTitle>
+            </div>
+            <AlertDescription className="flex flex-col gap-2 text-sm leading-6">
+              {result.attention.map((item) => (
+                <span key={item.service} className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+                  <strong className="text-foreground">{item.service}</strong>
+                  <span>{item.reasons.join(" · ")}</span>
+                </span>
+              ))}
+            </AlertDescription>
+          </div>
+        </Alert>
+      ) : null}
+
+      <section aria-label="Usage charts" className="grid gap-8 border-b py-7 lg:grid-cols-[1.45fr_1fr] lg:gap-0">
+        <div className="lg:pr-8">
+          <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-start">
+            <div className="flex flex-col gap-1">
+              <h2 id="trend-heading" className="text-sm font-semibold">
+                Request volume
+              </h2>
+              <p className="text-sm text-muted-foreground">
+                Daily requests for the current filter.
+              </p>
+            </div>
+            <p className="text-xs text-muted-foreground sm:text-right">
+              {result.trend.currentLabel} · {trendData.length} days
+            </p>
+          </div>
+          {trendData.length ? (
+            <UsageChart data={trendData} />
+          ) : (
+            <div className="flex h-64 items-center justify-center text-sm text-muted-foreground">
+              No records match this filter.
+            </div>
+          )}
+        </div>
+
+        <div className="border-border lg:border-l lg:pl-8">
+          <div className="flex flex-col gap-1">
+            <h2 className="text-sm font-semibold">Error rate by service</h2>
+            <p className="text-sm text-muted-foreground">
+              Higher bars are the first place to investigate.
+            </p>
+          </div>
+          {result.services.length ? (
+            <ServiceSignalsChart data={result.services} />
+          ) : (
+            <div className="flex h-64 items-center justify-center text-sm text-muted-foreground">
+              No services match this filter.
+            </div>
+          )}
+        </div>
+      </section>
+
+      <section aria-labelledby="services-heading" className="py-7">
+        <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-end">
+          <div className="flex flex-col gap-1">
+            <h2 id="services-heading" className="text-sm font-semibold">
+              Services
+            </h2>
+            <p className="text-sm text-muted-foreground">
+              Sorted by health so the next action is easy to find.
+            </p>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            {result.services.length} service{result.services.length === 1 ? "" : "s"}
+          </p>
+        </div>
+
+        <div className="mt-4 overflow-hidden border-y">
+          <Table>
+            <TableHeader>
+              <TableRow className="bg-muted/30 hover:bg-muted/30">
+                <TableHead className="px-4">Service</TableHead>
+                <TableHead className="px-4">Health</TableHead>
+                <TableHead className="px-4">What changed</TableHead>
+                <TableHead className="px-4 text-right">Volume</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {result.services.map((item) => (
+                <TableRow
+                  key={item.service}
+                  className={item.status === "Needs attention" ? "bg-muted/20" : undefined}
+                >
+                  <TableCell className="px-4 py-3 font-medium">{item.service}</TableCell>
+                  <TableCell className="px-4 py-3">
+                    <Badge variant={item.status === "Healthy" ? "secondary" : "destructive"}>
+                      {item.status === "Healthy" ? <CheckCircle2 /> : <AlertTriangle />}
+                      {item.status === "Healthy" ? "Healthy" : "Attention"}
+                    </Badge>
+                  </TableCell>
+                  <TableCell className="px-4 py-3 text-sm text-muted-foreground">
+                    {getServiceSignal(item)}
+                  </TableCell>
+                  <TableCell className="px-4 py-3 text-right font-mono text-sm tabular-nums">
+                    {number.format(item.totalRequests)}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </div>
+
+        <footer className="flex flex-wrap items-center justify-between gap-3 pt-4 text-xs text-muted-foreground">
+          <span>
+            {result.meta.recordCount} normalized records · thresholds: error +25%, p95 +20%, requests −20%
+          </span>
+          {result.meta.warnings.length ? (
+            <span>{result.meta.warnings.length} data note{result.meta.warnings.length === 1 ? "" : "s"}</span>
+          ) : (
+            <span>Data normalized</span>
+          )}
+        </footer>
+      </section>
+    </main>
+  )
 }
 
-function MetricCard({ label, value, detail, trend }: { label: string; value: string; detail: string; trend?: number | null }) {
-  return <Card><CardHeader className="pb-2"><CardDescription>{label}</CardDescription><CardTitle className="text-2xl tabular-nums">{value}</CardTitle></CardHeader><CardContent className="text-xs text-muted-foreground">{trend !== undefined && trend !== null ? trend >= 0 ? <ArrowUpRight className="mr-1 inline" /> : <ArrowDownRight className="mr-1 inline" /> : null}{detail}</CardContent></Card>
+function MetricCard({
+  label,
+  value,
+  detail,
+  icon,
+}: {
+  label: string
+  value: string
+  detail: string
+  icon?: React.ReactNode
+}) {
+  return (
+    <Card className="rounded-none border-0 border-r shadow-none ring-0 last:border-r-0">
+      <CardHeader className="gap-2 px-4 py-4 sm:px-5">
+        <CardDescription className="text-xs font-medium tracking-normal uppercase">
+          {label}
+        </CardDescription>
+        <CardTitle className="text-xl tracking-normal tabular-nums sm:text-2xl">
+          {value}
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="flex items-center gap-1 px-4 pb-4 text-xs text-muted-foreground sm:px-5">
+        {icon}
+        <span>{detail}</span>
+      </CardContent>
+    </Card>
+  )
+}
+
+function DashboardSkeleton() {
+  return (
+    <main className="mx-auto flex min-h-screen max-w-6xl flex-col gap-6 px-5 py-6 sm:px-8 lg:px-10">
+      <div className="flex items-center justify-between border-b pb-4">
+        <Skeleton className="h-5 w-32" />
+        <div className="flex items-center gap-3">
+          <Skeleton className="h-4 w-24" />
+          <Skeleton className="size-7" />
+          <Skeleton className="size-7" />
+        </div>
+      </div>
+      <div className="flex items-center gap-3 border-b py-4">
+        <Skeleton className="h-10 w-48" />
+        <Skeleton className="size-9" />
+        <Skeleton className="ml-auto h-4 w-20" />
+      </div>
+      <div className="grid gap-3 border-b py-5 md:grid-cols-2">
+        {[1, 2].map((item) => (
+          <Skeleton key={item} className="h-28" />
+        ))}
+      </div>
+      <div className="grid gap-6 border-b py-7 lg:grid-cols-[1.45fr_1fr]">
+        <Skeleton className="h-64 w-full" />
+        <Skeleton className="h-64 w-full" />
+      </div>
+    </main>
+  )
 }
